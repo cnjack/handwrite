@@ -1,0 +1,20 @@
+[project]
+name = "handwrite-remover"
+version = "0.1.0"
+description = "Remove handwritten text from images using U-Net"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "torch",
+    "torchvision",
+    "pillow",
+    "tqdm",
+    "matplotlib",
+    "tensorboard"
+]
+
+[tool.uv]
+dev-dependencies = [
+    "pytest",
+    "black"
+]
