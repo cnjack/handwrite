@@ -16,6 +16,13 @@
     - Gaussian blur
     - JPEG compression artifacts
   - Enhanced robustness through multi-level augmentation to prevent overfitting on limited dataset (~1080 training images)
+- **Attention Mechanism**:
+  - Integrated **CBAM (Convolutional Block Attention Module)** into `model.py`.
+  - Added `ChannelAttention` and `SpatialAttention` sub-modules.
+  - Applied CBAM within the `DoubleConv` block to help the model focus on handwriting features and suppress background noise.
+- **Workflow Automation**:
+  - Created a `Makefile` for streamlined training operations.
+  - `make train`: Automatically backs up existing checkpoints with timestamps, clears TensorBoard logs (`runs/`), and executes training via `uv`.
 
 ## [Previous] - 2025-12-10
 
