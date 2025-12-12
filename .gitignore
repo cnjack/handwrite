@@ -2,6 +2,6 @@
 checkpoints
 results
 __pycache__
-checkpoints*
+snapshot
 runs
 data
