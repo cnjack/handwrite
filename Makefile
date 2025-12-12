@@ -8,7 +8,4 @@ train:
 	[ -d runs ] && mv runs "$$SNAPSHOT/" || true; \
 	echo "Backup stored in $$SNAPSHOT"
 	@echo "Starting training..."
-	@uv run train.py $(filter-out train,$(MAKECMDGOALS))
-
-%:
-	@:
+	@uv run train.py $(ARGS)
