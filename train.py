@@ -2,6 +2,7 @@ import os
 import argparse
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torch.optim as optim
 from torch.utils.data import DataLoader, random_split
 from torch.utils.tensorboard import SummaryWriter
@@ -9,6 +10,7 @@ from tqdm import tqdm
 from dataset import HandwriteDataset
 from model import UNet
 import torchvision
+import torchvision.models as models
 
 class CharbonnierLoss(nn.Module):
     def __init__(self, eps=1e-3):
@@ -19,6 +21,135 @@ class CharbonnierLoss(nn.Module):
         diff = pred - target
         loss = torch.sqrt(diff * diff + self.eps * self.eps)
         return loss.mean()
+
+class PerceptualLoss(nn.Module):
+    """使用 VGG16 的感知损失"""
+    def __init__(self):
+        super().__init__()
+        vgg = models.vgg16(pretrained=True).features
+        self.slice1 = nn.Sequential(*list(vgg[:4]))   # relu1_2
+        self.slice2 = nn.Sequential(*list(vgg[4:9]))  # relu2_2
+        self.slice3 = nn.Sequential(*list(vgg[9:16])) # relu3_3
+        
+        for param in self.parameters():
+            param.requires_grad = False
+    
+    def forward(self, pred, target):
+        pred_1 = self.slice1(pred)
+        target_1 = self.slice1(target)
+        pred_2 = self.slice2(pred_1)
+        target_2 = self.slice2(target_1)
+        pred_3 = self.slice3(pred_2)
+        target_3 = self.slice3(target_2)
+        
+        loss = F.l1_loss(pred_1, target_1) + \
+               F.l1_loss(pred_2, target_2) + \
+               F.l1_loss(pred_3, target_3)
+        return loss
+
+class SSIMLoss(nn.Module):
+    """结构相似性损失"""
+    def __init__(self, window_size=11):
+        super().__init__()
+        self.window_size = window_size
+        self.channel = 3
+        self.window = self.create_window(window_size, self.channel)
+    
+    def gaussian(self, window_size, sigma):
+        gauss = torch.Tensor([
+            torch.exp(torch.tensor(-(x - window_size//2)**2 / float(2*sigma**2)))
+            for x in range(window_size)
+        ])
+        return gauss / gauss.sum()
+    
+    def create_window(self, window_size, channel):
+        _1D_window = self.gaussian(window_size, 1.5).unsqueeze(1)
+        _2D_window = _1D_window.mm(_1D_window.t()).float().unsqueeze(0).unsqueeze(0)
+        window = _2D_window.expand(channel, 1, window_size, window_size).contiguous()
+        return window
+    
+    def forward(self, pred, target):
+        if self.window.device != pred.device:
+            self.window = self.window.to(pred.device)
+        
+        mu1 = F.conv2d(pred, self.window, padding=self.window_size//2, groups=self.channel)
+        mu2 = F.conv2d(target, self.window, padding=self.window_size//2, groups=self.channel)
+        
+        mu1_sq = mu1.pow(2)
+        mu2_sq = mu2.pow(2)
+        mu1_mu2 = mu1 * mu2
+        
+        sigma1_sq = F.conv2d(pred * pred, self.window, padding=self.window_size//2, groups=self.channel) - mu1_sq
+        sigma2_sq = F.conv2d(target * target, self.window, padding=self.window_size//2, groups=self.channel) - mu2_sq
+        sigma12 = F.conv2d(pred * target, self.window, padding=self.window_size//2, groups=self.channel) - mu1_mu2
+        
+        C1 = 0.01 ** 2
+        C2 = 0.03 ** 2
+        
+        ssim_map = ((2 * mu1_mu2 + C1) * (2 * sigma12 + C2)) / \
+                   ((mu1_sq + mu2_sq + C1) * (sigma1_sq + sigma2_sq + C2))
+        
+        return 1 - ssim_map.mean()
+
+class EdgeLoss(nn.Module):
+    """边缘保持损失"""
+    def __init__(self):
+        super().__init__()
+        # Sobel 算子
+        self.sobel_x = torch.tensor([[-1, 0, 1], [-2, 0, 2], [-1, 0, 1]], dtype=torch.float32).view(1, 1, 3, 3)
+        self.sobel_y = torch.tensor([[-1, -2, -1], [0, 0, 0], [1, 2, 1]], dtype=torch.float32).view(1, 1, 3, 3)
+    
+    def forward(self, pred, target):
+        if self.sobel_x.device != pred.device:
+            self.sobel_x = self.sobel_x.to(pred.device)
+            self.sobel_y = self.sobel_y.to(pred.device)
+        
+        # 转换为灰度图
+        pred_gray = 0.299 * pred[:, 0:1] + 0.587 * pred[:, 1:2] + 0.114 * pred[:, 2:3]
+        target_gray = 0.299 * target[:, 0:1] + 0.587 * target[:, 1:2] + 0.114 * target[:, 2:3]
+        
+        # 计算边缘
+        pred_edge_x = F.conv2d(pred_gray, self.sobel_x, padding=1)
+        pred_edge_y = F.conv2d(pred_gray, self.sobel_y, padding=1)
+        target_edge_x = F.conv2d(target_gray, self.sobel_x, padding=1)
+        target_edge_y = F.conv2d(target_gray, self.sobel_y, padding=1)
+        
+        pred_edge = torch.sqrt(pred_edge_x ** 2 + pred_edge_y ** 2)
+        target_edge = torch.sqrt(target_edge_x ** 2 + target_edge_y ** 2)
+        
+        return F.l1_loss(pred_edge, target_edge)
+
+class CombinedLoss(nn.Module):
+    """组合损失函数 - 推荐用于手写去除"""
+    def __init__(self, lambda_char=1.0, lambda_perc=0.1, lambda_ssim=0.5, lambda_edge=0.5):
+        super().__init__()
+        self.charbonnier = CharbonnierLoss()
+        self.perceptual = PerceptualLoss()
+        self.ssim = SSIMLoss()
+        self.edge = EdgeLoss()
+        
+        self.lambda_char = lambda_char
+        self.lambda_perc = lambda_perc
+        self.lambda_ssim = lambda_ssim
+        self.lambda_edge = lambda_edge
+    
+    def forward(self, pred, target):
+        loss_char = self.charbonnier(pred, target)
+        loss_perc = self.perceptual(pred, target)
+        loss_ssim = self.ssim(pred, target)
+        loss_edge = self.edge(pred, target)
+        
+        total_loss = (self.lambda_char * loss_char + 
+                     self.lambda_perc * loss_perc + 
+                     self.lambda_ssim * loss_ssim + 
+                     self.lambda_edge * loss_edge)
+        
+        return total_loss, {
+            'char': loss_char.item(),
+            'perc': loss_perc.item(),
+            'ssim': loss_ssim.item(),
+            'edge': loss_edge.item()
+        }
 
 def train_model(args):
     # 1. Setup Device
@@ -57,8 +188,33 @@ def train_model(args):
     # 4. Optimizer and Loss
     optimizer = optim.Adam(model.parameters(), lr=args.lr)
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=5)
-    criterion = CharbonnierLoss()
-    # criterion = nn.MSELoss() # Or L1Loss, or Perceptual Loss 
+    
+    # 根据参数选择损失函数
+    if args.loss == 'combined':
+        # 预设权重配置
+        presets = {
+            'conservative': {'char': 1.0, 'perc': 0.05, 'ssim': 0.3, 'edge': 0.3},
+            'balanced': {'char': 1.0, 'perc': 0.1, 'ssim': 0.5, 'edge': 0.5},
+            'aggressive': {'char': 1.0, 'perc': 0.2, 'ssim': 0.8, 'edge': 0.8}
+        }
+        weights = presets[args.loss_preset]
+        criterion = CombinedLoss(
+            lambda_char=weights['char'],
+            lambda_perc=weights['perc'],
+            lambda_ssim=weights['ssim'],
+            lambda_edge=weights['edge']
+        )
+        print(f'Using Combined Loss ({args.loss_preset} preset): '
+              f'Char={weights["char"]}, Perc={weights["perc"]}, SSIM={weights["ssim"]}, Edge={weights["edge"]}')
+    elif args.loss == 'charbonnier':
+        criterion = CharbonnierLoss()
+        print('Using Charbonnier Loss')
+    elif args.loss == 'mse':
+        criterion = nn.MSELoss()
+        print('Using MSE Loss')
+    elif args.loss == 'l1':
+        criterion = nn.L1Loss()
+        print('Using L1 Loss') 
 
     # 5. Logging
     writer = SummaryWriter(log_dir=args.log_dir)
@@ -81,7 +237,12 @@ def train_model(args):
                 # Forward pass
                 with torch.amp.autocast('cuda'):
                     masks_pred = model(images)
-                    loss = criterion(masks_pred, true_masks)
+                    # 根据损失函数类型处理返回值
+                    if args.loss == 'combined':
+                        loss, loss_dict = criterion(masks_pred, true_masks)
+                    else:
+                        loss = criterion(masks_pred, true_masks)
+                        loss_dict = {}
 
                 # Backward and optimize
                 optimizer.zero_grad()
@@ -89,12 +250,20 @@ def train_model(args):
                 scaler.step(optimizer)
                 scaler.update()
 
-                pbar.set_postfix(**{'loss (batch)': loss.item()})
+                # 显示进度
+                postfix_dict = {'loss': f'{loss.item():.4f}'}
+                if loss_dict:
+                    postfix_dict.update({k: f'{v:.4f}' for k, v in loss_dict.items()})
+                pbar.set_postfix(**postfix_dict)
                 pbar.update(images.shape[0])
                 
                 global_step += 1
                 epoch_loss += loss.item()
                 writer.add_scalar('Loss/train', loss.item(), global_step)
+                # 记录各个损失分量（仅在使用 combined loss 时）
+                if loss_dict:
+                    for key, val in loss_dict.items():
+                        writer.add_scalar(f'Loss/train_{key}', val, global_step)
 
         # Validation
         val_loss = evaluate(model, val_loader, criterion, device)
@@ -133,7 +302,11 @@ def evaluate(model, dataloader, criterion, device):
             true_masks = true_masks.to(device)
 
             masks_pred = model(images)
-            loss = criterion(masks_pred, true_masks)
+            # 处理不同损失函数的返回值格式
+            if isinstance(criterion, CombinedLoss):
+                loss, _ = criterion(masks_pred, true_masks)
+            else:
+                loss = criterion(masks_pred, true_masks)
             val_loss += loss.item()
     
     return val_loss / len(dataloader)
@@ -148,6 +321,14 @@ if __name__ == '__main__':
     parser.add_argument('--img_size', type=int, default=1024, help='Image size (must be divisible by 16)')
     parser.add_argument('--checkpoint_dir', type=str, default='checkpoints', help='Directory to save checkpoints')
     parser.add_argument('--log_dir', type=str, default='runs', help='Directory for TensorBoard logs')
+    
+    # Loss function options
+    parser.add_argument('--loss', type=str, default='combined', 
+                        choices=['charbonnier', 'mse', 'l1', 'combined'],
+                        help='Loss function (default: combined)')
+    parser.add_argument('--loss-preset', type=str, default='balanced',
+                        choices=['conservative', 'balanced', 'aggressive'],
+                        help='Preset weights for combined loss: conservative (stable), balanced (default), aggressive (sharp)')
     
     args = parser.parse_args()
     train_model(args)

@@ -2,6 +2,32 @@
 
 ## [Unreleased] - 2025-12-12
 
+### Added - Advanced Loss Functions
+- **Multi-Component Combined Loss**:
+  - Implemented `CombinedLoss` class combining four complementary loss components:
+    - **Charbonnier Loss**: Base reconstruction loss, robust to outliers
+    - **Perceptual Loss**: VGG16-based feature matching (relu1_2, relu2_2, relu3_3 layers)
+    - **SSIM Loss**: Structural similarity preservation
+    - **Edge Loss**: Sobel-based edge preservation for sharp details
+  - **Purpose**: Achieve better visual quality by optimizing multiple aspects simultaneously
+- **Loss Function Selection**:
+  - Added `--loss` argument supporting 4 types: `charbonnier`, `mse`, `l1`, `combined`
+  - Added `--loss-preset` with 3 configurations: `conservative`, `balanced`, `aggressive`
+  - Preset weights automatically adjust the balance between loss components
+  - Real-time loss component logging to TensorBoard for detailed monitoring
+  - **Purpose**: Easy experimentation with different loss strategies without code modification
+
+### Changed
+- **Default Training Configuration**:
+  - Changed default loss from `CharbonnierLoss` to `CombinedLoss` with balanced preset
+  - Updated default image size from 576 to 1024 pixels
+  - Updated default epochs from 50 to 200
+- **TensorBoard Logging**:
+  - Enhanced logging to track individual loss components (`train_char`, `train_perc`, `train_ssim`, `train_edge`)
+  - Better visualization of training dynamics
+
+## [Previous] - 2025-12-12
+
 ### Added
 - **Multi-GPU Training Support**:
   - Integrated `nn.DataParallel` in `train.py` for automatic multi-GPU parallelization.
