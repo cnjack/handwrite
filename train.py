@@ -46,6 +46,13 @@ def train_model(args):
     # 3. Initialize Model
     model = UNet(n_channels=3, n_classes=3, bilinear=True)
     model.to(device)
+    
+    # Use DataParallel for multi-GPU training
+    if torch.cuda.device_count() > 1:
+        print(f'Using {torch.cuda.device_count()} GPUs')
+        model = nn.DataParallel(model)
+    else:
+        print('Using single GPU or CPU')
 
     # 4. Optimizer and Loss
     optimizer = optim.Adam(model.parameters(), lr=args.lr)
@@ -105,11 +112,14 @@ def train_model(args):
         # Save Checkpoint
         if val_loss < best_val_loss:
             best_val_loss = val_loss
-            torch.save(model.state_dict(), os.path.join(args.checkpoint_dir, 'best_model.pth'))
+            # Save model (handle DataParallel wrapper)
+            model_to_save = model.module if hasattr(model, 'module') else model
+            torch.save(model_to_save.state_dict(), os.path.join(args.checkpoint_dir, 'best_model.pth'))
             print(f'Saved best model with val loss: {val_loss:.4f}')
         
         # Save latest
-        torch.save(model.state_dict(), os.path.join(args.checkpoint_dir, 'latest_model.pth'))
+        model_to_save = model.module if hasattr(model, 'module') else model
+        torch.save(model_to_save.state_dict(), os.path.join(args.checkpoint_dir, 'latest_model.pth'))
 
     writer.close()
 

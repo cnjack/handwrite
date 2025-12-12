@@ -1,6 +1,24 @@
 # Changelog
 
-## [Unreleased] - 2025-12-11
+## [Unreleased] - 2025-12-12
+
+### Added
+- **Multi-GPU Training Support**:
+  - Integrated `nn.DataParallel` in `train.py` for automatic multi-GPU parallelization.
+  - Automatically detects and utilizes all available GPUs to distribute training workload.
+  - Backward compatible with single-GPU and CPU environments.
+  - Proper model saving logic to handle DataParallel wrapper (saves underlying model state).
+  - **Purpose**: Address memory constraints on single GPUs, enable training with larger batch sizes and models.
+
+### Changed
+- **Makefile Enhancements**:
+  - Modified backup strategy: Now creates `snapshot/YYYY-MM-DD-HHMMSS` directory structure.
+  - Both `checkpoints/` and `runs/` are now backed up together in timestamped snapshots.
+  - Added support for passing command-line arguments to `train.py` via `ARGS` variable.
+  - Usage: `make train ARGS="--epochs 100 --batch-size 8"`.
+  - **Purpose**: Better organization of training artifacts and flexible parameter configuration.
+
+## [Previous] - 2025-12-11
 
 ### Added
 - **Comprehensive Data Augmentation in `dataset.py`**:
