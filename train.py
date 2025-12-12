@@ -135,7 +135,7 @@ if __name__ == '__main__':
     parser.add_argument('--epochs', type=int, default=200, help='Number of epochs')
     parser.add_argument('--batch_size', type=int, default=4, help='Batch size')
     parser.add_argument('--lr', type=float, default=1e-4, help='Learning rate')
-    parser.add_argument('--img_size', type=int, default=512, help='Image size (must be divisible by 16)')
+    parser.add_argument('--img_size', type=int, default=1024, help='Image size (must be divisible by 16)')
     parser.add_argument('--checkpoint_dir', type=str, default='checkpoints', help='Directory to save checkpoints')
     parser.add_argument('--log_dir', type=str, default='runs', help='Directory for TensorBoard logs')
     
