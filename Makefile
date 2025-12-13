@@ -1,4 +1,4 @@
-.PHONY: train
+.PHONY: train clean
 
 train:
 	@echo "Backing up checkpoints and runs..."
@@ -9,3 +9,8 @@ train:
 	echo "Backup stored in $$SNAPSHOT"
 	@echo "Starting training..."
 	@uv run train.py $(ARGS)
+
+clean:
+	@echo "Cleaning up runs, checkpoints, and results..."
+	@rm -rf runs checkpoints results
+	@echo "Cleanup complete"
