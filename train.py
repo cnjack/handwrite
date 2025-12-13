@@ -44,28 +44,28 @@ class PerceptualLoss(nn.Module):
     
     def forward(self, pred, target):
         # Convert to the same dtype and device as input to handle mixed precision training
-        if pred.device != self.mean.device:
-            self.mean = self.mean.to(pred.device)
-            self.std = self.std.to(pred.device)
-        if pred.dtype != self.slice1[0].weight.dtype:
-            self.slice1 = self.slice1.to(pred.dtype)
-            self.slice2 = self.slice2.to(pred.dtype)
-            self.slice3 = self.slice3.to(pred.dtype)
+        if pred.device != self.mean.device or pred.device != self.slice1[0].weight.device:
+            self.to(pred.device)
+        
+        # VGG 不支持 half，转回 float32 计算
+        pred_float = pred.float()
+        target_float = target.float()
         
         # 归一化到 ImageNet 分布
-        pred = self.normalize(pred)
-        target = self.normalize(target)
+        pred_float = self.normalize(pred_float)
+        target_float = self.normalize(target_float)
         
-        pred_1 = self.slice1(pred)
-        target_1 = self.slice1(target)
-        pred_2 = self.slice2(pred_1)
-        target_2 = self.slice2(target_1)
-        pred_3 = self.slice3(pred_2)
-        target_3 = self.slice3(target_2)
-        
-        loss = F.l1_loss(pred_1, target_1) + \
-               F.l1_loss(pred_2, target_2) + \
-               F.l1_loss(pred_3, target_3)
+        with torch.amp.autocast('cuda', enabled=False):
+            pred_1 = self.slice1(pred_float)
+            target_1 = self.slice1(target_float)
+            pred_2 = self.slice2(pred_1)
+            target_2 = self.slice2(target_1)
+            pred_3 = self.slice3(pred_2)
+            target_3 = self.slice3(target_2)
+            
+            loss = F.l1_loss(pred_1, target_1) + \
+                   F.l1_loss(pred_2, target_2) + \
+                   F.l1_loss(pred_3, target_3)
         return loss
 
 class SSIMLoss(nn.Module):
@@ -220,7 +220,7 @@ def train_model(args):
 
     # 4. Optimizer and Loss
     optimizer = optim.Adam(model.parameters(), lr=args.lr, weight_decay=1e-5)
-    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=5, verbose=True)
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=5)
     
     # 根据参数选择损失函数
     if args.loss == 'combined':
