@@ -35,6 +35,12 @@ class PerceptualLoss(nn.Module):
             param.requires_grad = False
     
     def forward(self, pred, target):
+        # Convert to the same dtype and device as input to handle mixed precision training
+        if pred.dtype != self.slice1[0].weight.dtype or pred.device != self.slice1[0].weight.device:
+            self.slice1 = self.slice1.to(pred.dtype).to(pred.device)
+            self.slice2 = self.slice2.to(pred.dtype).to(pred.device)
+            self.slice3 = self.slice3.to(pred.dtype).to(pred.device)
+        
         pred_1 = self.slice1(pred)
         target_1 = self.slice1(target)
         pred_2 = self.slice2(pred_1)
