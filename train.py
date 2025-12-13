@@ -31,15 +31,30 @@ class PerceptualLoss(nn.Module):
         self.slice2 = nn.Sequential(*list(vgg[4:9]))  # relu2_2
         self.slice3 = nn.Sequential(*list(vgg[9:16])) # relu3_3
         
+        # ImageNet 归一化参数
+        self.register_buffer('mean', torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
+        self.register_buffer('std', torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
+        
         for param in self.parameters():
             param.requires_grad = False
     
+    def normalize(self, x):
+        """将 [0, 1] 的图像归一化到 ImageNet 分布"""
+        return (x - self.mean) / self.std
+    
     def forward(self, pred, target):
         # Convert to the same dtype and device as input to handle mixed precision training
-        if pred.dtype != self.slice1[0].weight.dtype or pred.device != self.slice1[0].weight.device:
-            self.slice1 = self.slice1.to(pred.dtype).to(pred.device)
-            self.slice2 = self.slice2.to(pred.dtype).to(pred.device)
-            self.slice3 = self.slice3.to(pred.dtype).to(pred.device)
+        if pred.device != self.mean.device:
+            self.mean = self.mean.to(pred.device)
+            self.std = self.std.to(pred.device)
+        if pred.dtype != self.slice1[0].weight.dtype:
+            self.slice1 = self.slice1.to(pred.dtype)
+            self.slice2 = self.slice2.to(pred.dtype)
+            self.slice3 = self.slice3.to(pred.dtype)
+        
+        # 归一化到 ImageNet 分布
+        pred = self.normalize(pred)
+        target = self.normalize(target)
         
         pred_1 = self.slice1(pred)
         target_1 = self.slice1(target)
@@ -77,6 +92,8 @@ class SSIMLoss(nn.Module):
     def forward(self, pred, target):
         if self.window.device != pred.device:
             self.window = self.window.to(pred.device)
+        if self.window.dtype != pred.dtype:
+            self.window = self.window.to(pred.dtype)
         
         mu1 = F.conv2d(pred, self.window, padding=self.window_size//2, groups=self.channel)
         mu2 = F.conv2d(target, self.window, padding=self.window_size//2, groups=self.channel)
@@ -95,6 +112,8 @@ class SSIMLoss(nn.Module):
         ssim_map = ((2 * mu1_mu2 + C1) * (2 * sigma12 + C2)) / \
                    ((mu1_sq + mu2_sq + C1) * (sigma1_sq + sigma2_sq + C2))
         
+        # 数值稳定性：裁剪 SSIM 值到合理范围
+        ssim_map = torch.clamp(ssim_map, -1, 1)
         return 1 - ssim_map.mean()
 
 class EdgeLoss(nn.Module):
@@ -109,6 +128,9 @@ class EdgeLoss(nn.Module):
         if self.sobel_x.device != pred.device:
             self.sobel_x = self.sobel_x.to(pred.device)
             self.sobel_y = self.sobel_y.to(pred.device)
+        if self.sobel_x.dtype != pred.dtype:
+            self.sobel_x = self.sobel_x.to(pred.dtype)
+            self.sobel_y = self.sobel_y.to(pred.dtype)
         
         # 转换为灰度图
         pred_gray = 0.299 * pred[:, 0:1] + 0.587 * pred[:, 1:2] + 0.114 * pred[:, 2:3]
@@ -120,8 +142,9 @@ class EdgeLoss(nn.Module):
         target_edge_x = F.conv2d(target_gray, self.sobel_x, padding=1)
         target_edge_y = F.conv2d(target_gray, self.sobel_y, padding=1)
         
-        pred_edge = torch.sqrt(pred_edge_x ** 2 + pred_edge_y ** 2)
-        target_edge = torch.sqrt(target_edge_x ** 2 + target_edge_y ** 2)
+        # 数值稳定性：添加小的 epsilon 避免 sqrt(0)
+        pred_edge = torch.sqrt(pred_edge_x ** 2 + pred_edge_y ** 2 + 1e-6)
+        target_edge = torch.sqrt(target_edge_x ** 2 + target_edge_y ** 2 + 1e-6)
         
         return F.l1_loss(pred_edge, target_edge)
 
@@ -144,6 +167,10 @@ class CombinedLoss(nn.Module):
         loss_perc = self.perceptual(pred, target)
         loss_ssim = self.ssim(pred, target)
         loss_edge = self.edge(pred, target)
+        
+        # NaN 检查
+        if torch.isnan(loss_char) or torch.isnan(loss_perc) or torch.isnan(loss_ssim) or torch.isnan(loss_edge):
+            print(f"NaN detected! char={loss_char.item()}, perc={loss_perc.item()}, ssim={loss_ssim.item()}, edge={loss_edge.item()}")
         
         total_loss = (self.lambda_char * loss_char + 
                      self.lambda_perc * loss_perc + 
@@ -192,8 +219,8 @@ def train_model(args):
         print('Using single GPU or CPU')
 
     # 4. Optimizer and Loss
-    optimizer = optim.Adam(model.parameters(), lr=args.lr)
-    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=5)
+    optimizer = optim.Adam(model.parameters(), lr=args.lr, weight_decay=1e-5)
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=5, verbose=True)
     
     # 根据参数选择损失函数
     if args.loss == 'combined':
@@ -253,13 +280,30 @@ def train_model(args):
                 # Backward and optimize
                 optimizer.zero_grad()
                 scaler.scale(loss).backward()
+                
+                # 梯度裁剪防止梯度爆炸
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                
+                # NaN 检测
+                if torch.isnan(loss):
+                    print(f"\nWarning: NaN loss detected at step {global_step}, skipping batch")
+                    optimizer.zero_grad()
+                    continue
+                
                 scaler.step(optimizer)
                 scaler.update()
 
                 # 显示进度
-                postfix_dict = {'loss': f'{loss.item():.4f}'}
+                postfix_dict = {'loss': f'{loss.item():.4f}', 'lr': f'{optimizer.param_groups[0]["lr"]:.2e}'}
                 if loss_dict:
                     postfix_dict.update({k: f'{v:.4f}' for k, v in loss_dict.items()})
+                
+                # 监控输出范围，检测模型崩溃
+                pred_min, pred_max = masks_pred.min().item(), masks_pred.max().item()
+                if global_step % 100 == 0:
+                    postfix_dict['pred_range'] = f'[{pred_min:.2f},{pred_max:.2f}]'
+                
                 pbar.set_postfix(**postfix_dict)
                 pbar.update(images.shape[0])
                 
@@ -323,7 +367,7 @@ if __name__ == '__main__':
     parser.add_argument('--train_label_dir', type=str, default='data/train_label', help='Path to training labels')
     parser.add_argument('--epochs', type=int, default=200, help='Number of epochs')
     parser.add_argument('--batch_size', type=int, default=4, help='Batch size')
-    parser.add_argument('--lr', type=float, default=1e-4, help='Learning rate')
+    parser.add_argument('--lr', type=float, default=5e-5, help='Learning rate (default: 5e-5, conservative for combined loss)')
     parser.add_argument('--img_size', type=int, default=1024, help='Image size (must be divisible by 16)')
     parser.add_argument('--checkpoint_dir', type=str, default='checkpoints', help='Directory to save checkpoints')
     parser.add_argument('--log_dir', type=str, default='runs', help='Directory for TensorBoard logs')
