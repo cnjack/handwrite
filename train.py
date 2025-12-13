@@ -26,7 +26,7 @@ class PerceptualLoss(nn.Module):
     """使用 VGG16 的感知损失"""
     def __init__(self):
         super().__init__()
-        vgg = models.vgg16(pretrained=True).features
+        vgg = models.vgg16(weights=models.VGG16_Weights.IMAGENET1K_V1).features
         self.slice1 = nn.Sequential(*list(vgg[:4]))   # relu1_2
         self.slice2 = nn.Sequential(*list(vgg[4:9]))  # relu2_2
         self.slice3 = nn.Sequential(*list(vgg[9:16])) # relu3_3
