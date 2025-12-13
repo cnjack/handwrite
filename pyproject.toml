@@ -13,8 +13,8 @@ dependencies = [
     "tensorboard"
 ]
 
-[tool.uv]
-dev-dependencies = [
+[dependency-groups]
+dev = [
     "pytest",
     "black"
 ]
