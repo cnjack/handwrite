@@ -163,10 +163,13 @@ class CombinedLoss(nn.Module):
         self.lambda_edge = lambda_edge
     
     def forward(self, pred, target):
+        # 确保输入在合理范围内，避免异常值影响感知损失计算
+        pred_clamped = torch.clamp(pred, 0, 1)
+        
         loss_char = self.charbonnier(pred, target)
-        loss_perc = self.perceptual(pred, target)
-        loss_ssim = self.ssim(pred, target)
-        loss_edge = self.edge(pred, target)
+        loss_perc = self.perceptual(pred_clamped, target)
+        loss_ssim = self.ssim(pred_clamped, target)
+        loss_edge = self.edge(pred_clamped, target)
         
         # NaN 检查
         if torch.isnan(loss_char) or torch.isnan(loss_perc) or torch.isnan(loss_ssim) or torch.isnan(loss_edge):
@@ -226,9 +229,9 @@ def train_model(args):
     if args.loss == 'combined':
         # 预设权重配置
         presets = {
-            'conservative': {'char': 1.0, 'perc': 0.05, 'ssim': 0.3, 'edge': 0.3},
-            'balanced': {'char': 1.0, 'perc': 0.1, 'ssim': 0.5, 'edge': 0.5},
-            'aggressive': {'char': 1.0, 'perc': 0.2, 'ssim': 0.8, 'edge': 0.8}
+            'conservative': {'char': 5.0, 'perc': 0.05, 'ssim': 0.3, 'edge': 0.3},
+            'balanced': {'char': 10.0, 'perc': 0.05, 'ssim': 0.5, 'edge': 0.5},
+            'aggressive': {'char': 20.0, 'perc': 0.1, 'ssim': 0.8, 'edge': 0.8}
         }
         weights = presets[args.loss_preset]
         criterion = CombinedLoss(
